@@ -6,6 +6,8 @@
 #include "getgrgid.h"
 
 #include <errno.h>
+#include <stdlib.h>
+#include <stdint.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <grp.h>
@@ -25,44 +27,38 @@
 //!
 char* GetGrGid(gid_t gid)
 {
-    int32_t ret = 0;
     struct group grp;
     struct group* result = NULL;
-    char* buf;
 
-    int buflen = sysconf(_SC_GETPW_R_SIZE_MAX);
-    if (buflen < 1)
+    long initial = sysconf(_SC_GETGR_R_SIZE_MAX);
+    size_t buflen = initial < 1 ? 2048 : static_cast<size_t>(initial);
+
+    for (;;)
     {
-        buflen = 2048;
-    }
-
-allocate:
-    buf = (char*)calloc(buflen, sizeof(char));
-
-    errno = 0;
-    ret = getgrgid_r(gid, &grp, buf, buflen, &result);
-
-    if (ret != 0)
-    {
-        if (errno == ERANGE)
+        char* buf = static_cast<char*>(calloc(buflen, sizeof(char)));
+        if (buf == NULL)
         {
-            free(buf);
-            buflen *= 2;
-            goto allocate;
+            errno = ENOMEM;
+            return NULL;
         }
-        return NULL;
-    }
 
-    // no group found
-    if (result == NULL)
-    {
-        return NULL;
-    }
+        int ret = getgrgid_r(gid, &grp, buf, buflen, &result);
+        if (ret == 0)
+        {
+            // result == NULL means no group found
+            if (result == NULL)
+                errno = 0;
+            char* groupname = result != NULL ? strdup(grp.gr_name) : NULL;
+            free(buf);
+            return groupname;
+        }
 
-    // allocate copy on heap so CLR can free it
-    size_t userlen = strnlen(grp.gr_name, buflen);
-    char* groupname = strndup(grp.gr_name, userlen);
-    free(buf);
-    return groupname;
+        free(buf);
+        if (ret != ERANGE || buflen > SIZE_MAX / 2)
+        {
+            errno = ret;
+            return NULL;
+        }
+        buflen *= 2;
+    }
 }
-
